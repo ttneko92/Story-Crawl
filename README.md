@@ -1,49 +1,62 @@
 # Novel Crawler — EPUB Exporter
 
-Desktop app lấy nội dung truyện từ empirenovel.com và xuất ra file EPUB.
+Desktop app lấy nội dung truyện từ empirenovel.com và xuất ra file EPUB + TXT.
 
 ---
 
-## Cài đặt
+## Cách 1: Chạy bằng Python (dev)
 
 ```bash
-# 1. Cài dependencies
 pip install -r requirements.txt
-
-# 2. Cài Playwright Chromium browser
 python -m playwright install chromium
-
-# 3. Chạy app
 python novel_crawler_app.py
 ```
 
 ---
 
-## Cách dùng
+## Cách 2: Build thành file .exe
 
-1. **SOURCE URL** — Nhập URL trang novel, ví dụ:
-   ```
-   https://www.empirenovel.com/novel/would-you-mind-if-i-play?page=1
-   ```
+### Yêu cầu
+- Python 3.9+ đã cài sẵn: https://www.python.org/downloads/
+- Tất cả file phải cùng 1 thư mục:
+  ```
+  launcher.py
+  novel_crawler_app.py
+  build.py
+  requirements.txt
+  icon.ico   ← tùy chọn
+  ```
 
-2. **TOTAL PAGES** — Nhập `0` để tự động detect, hoặc nhập số cụ thể
+### Build exe
 
-3. **OUTPUT FOLDER** — Chọn thư mục lưu file EPUB
+```bash
+python build.py
+```
 
-4. Nhấn **▶ START CRAWL**
+Kết quả:
+```
+dist/
+  NovelCrawler.exe   (~50-80MB)
+```
 
----
+### Lần đầu chạy exe
 
-## Xử lý Captcha
+App tự động:
+1. Kiểm tra playwright, beautifulsoup4, lxml, ebooklib
+2. Cài tự động nếu thiếu (cần internet)
+3. Tải Playwright Chromium (~130MB) nếu chưa có
+4. Mở app chính
 
-- Nếu gặp Cloudflare / captcha, app sẽ **tự động dừng và chờ**
-- Solve captcha thủ công trên cửa sổ Chrome
-- App tiếp tục tự động sau khi verify xong
+Nếu cài thất bại → hiện link hướng dẫn:
+- Python: https://www.python.org/downloads/
+- Playwright: https://playwright.dev/python/docs/intro
 
 ---
 
 ## Lưu ý
 
-- App sẽ thử kết nối Chrome debug mode (port 9222) trước
-- Nếu không có Chrome, sẽ dùng Playwright Chromium headless
-- File EPUB lưu tại output folder với tên slug của truyện
+Playwright Chromium KHÔNG bundle vào exe (quá lớn).
+Được tải 1 lần và lưu tại:
+- Windows: %LOCALAPPDATA%\ms-playwright\
+- macOS: ~/Library/Caches/ms-playwright/
+- Linux: ~/.cache/ms-playwright/

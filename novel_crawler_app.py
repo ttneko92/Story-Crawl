@@ -18,36 +18,6 @@ from datetime import datetime
 from urllib.parse import urljoin, urlparse, parse_qs
 
 # ─────────────────────────────────────────────
-# CHECK / INSTALL DEPS
-# ─────────────────────────────────────────────
-
-def check_and_install():
-    import importlib
-    packages = {
-        "playwright": "playwright",
-        "bs4": "beautifulsoup4",
-        "lxml": "lxml",
-        "ebooklib": "ebooklib",
-    }
-    missing = []
-    for mod, pkg in packages.items():
-        try:
-            importlib.import_module(mod)
-        except ImportError:
-            missing.append(pkg)
-    if missing:
-        print(f"Installing: {missing}")
-        subprocess.check_call([
-            sys.executable, "-m", "pip", "install", *missing
-        ])
-        # Install playwright browsers
-        subprocess.call([
-            sys.executable, "-m", "playwright", "install", "chromium"
-        ])
-
-check_and_install()
-
-# ─────────────────────────────────────────────
 # IMPORTS
 # ─────────────────────────────────────────────
 
@@ -56,6 +26,20 @@ from tkinter import ttk, filedialog, messagebox, scrolledtext
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
 from ebooklib import epub
+
+# Try importing stealth — support both old and new API
+try:
+    from playwright_stealth import stealth_sync
+    HAS_STEALTH = True
+    STEALTH_MODE = "sync"
+except ImportError:
+    try:
+        from playwright_stealth import Stealth
+        HAS_STEALTH = True
+        STEALTH_MODE = "class"
+    except ImportError:
+        HAS_STEALTH = False
+        STEALTH_MODE = None
 
 # ─────────────────────────────────────────────
 # CONFIG
@@ -137,7 +121,7 @@ class NovelCrawler:
                 self._use_cdp = False
 
         if not self._use_cdp:
-            self.log("[CHROME] Launching Playwright Chromium headless...")
+            self.log("[CHROME] Launching Playwright Chromium...")
             self.browser = self.playwright.chromium.launch(
                 headless=False,
                 args=["--disable-blink-features=AutomationControlled"]
@@ -153,9 +137,63 @@ class NovelCrawler:
         self.page = self.context.new_page()
         self.page.set_default_timeout(REQUEST_TIMEOUT)
 
-        # Block popups + external redirects
+        # Apply playwright-stealth if available (hides navigator.webdriver etc.)
+        if HAS_STEALTH:
+            try:
+                if STEALTH_MODE == "sync":
+                    stealth_sync(self.page)
+                elif STEALTH_MODE == "class":
+                    stealth = Stealth()
+                    stealth.apply_stealth_sync(self.page)
+                self.log("[OK] Stealth mode active")
+            except Exception as e:
+                self.log(f"[WARN] Stealth apply failed: {e}")
+        else:
+            self.log("[WARN] playwright-stealth not installed — running without stealth")
+
+        # Stealth init scripts — ẩn các dấu hiệu automation
         self.page.add_init_script("""
+            // Ẩn window.open popup
             window.open = () => null;
+
+            // Ẩn navigator.webdriver
+            Object.defineProperty(navigator, 'webdriver', {
+                get: () => undefined,
+                configurable: true
+            });
+
+            // Fake plugins (browser thật có plugins, headless không có)
+            Object.defineProperty(navigator, 'plugins', {
+                get: () => [
+                    {filename: 'internal-pdf-viewer'},
+                    {filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai'},
+                    {filename: 'internal-nacl-plugin'},
+                ],
+                configurable: true
+            });
+
+            // Fake languages
+            Object.defineProperty(navigator, 'languages', {
+                get: () => ['en-US', 'en'],
+                configurable: true
+            });
+
+            // Fake chrome object (headless thiếu cái này)
+            if (!window.chrome) {
+                window.chrome = {
+                    runtime: {},
+                    loadTimes: function() {},
+                    csi: function() {},
+                    app: {}
+                };
+            }
+
+            // Ẩn automation props trong permissions
+            const originalQuery = window.navigator.permissions.query;
+            window.navigator.permissions.query = (parameters) =>
+                parameters.name === 'notifications'
+                    ? Promise.resolve({ state: Notification.permission })
+                    : originalQuery(parameters);
         """)
 
         # Block ad/redirect domains at network level
@@ -567,6 +605,41 @@ class App(tk.Tk):
                   cursor="hand2", padx=8).pack(side="left", padx=(4, 0))
         tk.Frame(right_col, bg=ACCENT, height=1).pack(fill="x")
 
+        # ── Page range row
+        range_row = tk.Frame(card, bg=CARD)
+        range_row.pack(fill="x", pady=(12, 0))
+
+        tk.Label(range_row, text="PAGE RANGE  (để trống = lấy tất cả)",
+                 bg=CARD, fg=MUTED, font=FONT_LABEL).pack(anchor="w")
+        range_inner = tk.Frame(range_row, bg=CARD)
+        range_inner.pack(fill="x", pady=(4, 0))
+
+        tk.Label(range_inner, text="Từ page", bg=CARD, fg=MUTED,
+                 font=FONT_LABEL).pack(side="left")
+        self._page_from_var = tk.StringVar(value="")
+        tk.Entry(range_inner, textvariable=self._page_from_var, bg=INPUT_BG,
+                 fg=TEXT, insertbackground=ACCENT, relief="flat",
+                 font=FONT_MONO, bd=0, width=5).pack(side="left", ipady=5, padx=(4, 0))
+        tk.Frame(range_inner, bg=ACCENT, width=1, height=20).pack(side="left", padx=8)
+
+        tk.Label(range_inner, text="Đến page", bg=CARD, fg=MUTED,
+                 font=FONT_LABEL).pack(side="left")
+        self._page_to_var = tk.StringVar(value="")
+        tk.Entry(range_inner, textvariable=self._page_to_var, bg=INPUT_BG,
+                 fg=TEXT, insertbackground=ACCENT, relief="flat",
+                 font=FONT_MONO, bd=0, width=5).pack(side="left", ipady=5, padx=(4, 0))
+
+        tk.Frame(range_inner, bg=MUTED, width=1, height=20).pack(side="left", padx=16)
+
+        tk.Label(range_inner, text="Tách file mỗi", bg=CARD, fg=MUTED,
+                 font=FONT_LABEL).pack(side="left")
+        self._split_var = tk.StringVar(value="")
+        tk.Entry(range_inner, textvariable=self._split_var, bg=INPUT_BG,
+                 fg=TEXT, insertbackground=ACCENT, relief="flat",
+                 font=FONT_MONO, bd=0, width=6).pack(side="left", ipady=5, padx=(4, 0))
+        tk.Label(range_inner, text="chap  (để trống = 1 file)", bg=CARD, fg=MUTED,
+                 font=FONT_LABEL).pack(side="left", padx=(4, 0))
+
         # ── Progress
         prog_frame = tk.Frame(self, bg=BG, padx=20)
         prog_frame.pack(fill="x", pady=(12, 0))
@@ -708,6 +781,23 @@ class App(tk.Tk):
         except:
             pages_hint = 0
 
+        try:
+            page_from = int(self._page_from_var.get().strip()) if self._page_from_var.get().strip() else None
+        except:
+            page_from = None
+        try:
+            page_to = int(self._page_to_var.get().strip()) if self._page_to_var.get().strip() else None
+        except:
+            page_to = None
+        try:
+            split_every = int(self._split_var.get().strip()) if self._split_var.get().strip() else 0
+        except:
+            split_every = 0
+
+        if page_from and page_to and page_from > page_to:
+            messagebox.showerror("Error", "Page bắt đầu phải nhỏ hơn page kết thúc")
+            return
+
         self._start_btn.configure(state="disabled")
         self._stop_btn.configure(state="normal")
         self._running = True
@@ -718,7 +808,7 @@ class App(tk.Tk):
 
         self._crawler_thread = threading.Thread(
             target=self._crawl_worker,
-            args=(url, pages_hint, out_dir),
+            args=(url, pages_hint, out_dir, page_from, page_to, split_every),
             daemon=True
         )
         self._crawler_thread.start()
@@ -734,7 +824,7 @@ class App(tk.Tk):
 
     # ─── CRAWL WORKER (thread) ───────────────────
 
-    def _crawl_worker(self, source_url, pages_hint, out_dir):
+    def _crawl_worker(self, source_url, pages_hint, out_dir, page_from=None, page_to=None, split_every=0):
         try:
             # Normalize URL — strip query params to get base novel url
             parsed = urlparse(source_url)
@@ -767,27 +857,31 @@ class App(tk.Tk):
                 total_pages, first_html = self._crawler.get_total_pages(novel_base)
                 self._log(f"[PAGES] Detected: {total_pages} pages")
 
-            # Collect all chapter links — scan page 1..N to get full list
+            # Apply page range filter
+            scan_from = max(1, page_from) if page_from else 1
+            scan_to   = min(total_pages, page_to) if page_to else total_pages
+            if page_from or page_to:
+                self._log(f"[RANGE] Chỉ lấy page {scan_from} → {scan_to} (tổng {total_pages} pages)")
+
+            # Collect chapter links — scan only pages in range
             self._log("=" * 50)
-            self._log(f"[SCAN] Scanning {total_pages} pages for chapter links...")
-            # page_map[page_num] = [link1, link2, ...]  (ordered within page)
+            self._log(f"[SCAN] Scanning pages {scan_from}–{scan_to}...")
             page_map = {}
-            for p in range(1, total_pages + 1):
+            for p in range(scan_from, scan_to + 1):
                 if self._crawler.stop_flag:
                     break
-                self._status_var.set(f"Scanning page {p}/{total_pages}...")
+                self._status_var.set(f"Scanning page {p}/{scan_to}...")
                 cached = first_html if p == 1 else None
                 links = self._crawler.get_page_chapters(novel_base, p, cached)
                 page_map[p] = links
-                self._log(f"[PAGE {p}/{total_pages}] Found {len(links)} chapters")
-                if p < total_pages:
+                self._log(f"[PAGE {p}/{scan_to}] Found {len(links)} chapters")
+                if p < scan_to:
                     self._crawler.random_delay()
 
-            # Flatten all links in order (page1 chap1..N, page2 chap1..N, ...)
-            # to deduplicate and know total count
+            # Flatten — page N→1 (reversed), chap asc within each page
             all_links_ordered = []
             seen_links = set()
-            for p in range(1, total_pages + 1):
+            for p in range(scan_from, scan_to + 1):
                 for lnk in page_map.get(p, []):
                     if lnk not in seen_links:
                         seen_links.add(lnk)
@@ -795,20 +889,20 @@ class App(tk.Tk):
 
             self._log("=" * 50)
             self._log(f"[TOTAL] {len(all_links_ordered)} chapters found")
-            self._log("[ORDER] Crawling chap 1 → 2 → 3 ... (ascending)")
+            self._log("[ORDER] Crawling: page N→1, chap nhỏ→lớn trong mỗi page")
 
             if not all_links_ordered:
-                self._log("[ERROR] No chapters found! Check the URL.")
+                self._log("[ERROR] No chapters found! Check URL or page range.")
                 self._finish()
                 return
 
             total_chaps = len(all_links_ordered)
 
-            # Crawl queue: page N->1 (reversed), chap small->large within each page
+            # Build crawl queue: page N→1, chap asc within each page
             crawl_queue_dedup = []
             seen_q = set()
-            for p in range(total_pages, 0, -1):
-                for lnk in page_map.get(p, []):  # page_map already sorted asc per page
+            for p in range(scan_to, scan_from - 1, -1):
+                for lnk in page_map.get(p, []):
                     if lnk not in seen_q:
                         seen_q.add(lnk)
                         crawl_queue_dedup.append(lnk)
@@ -840,28 +934,47 @@ class App(tk.Tk):
             # Sort chapters ascending by number for epub
             chapters_data.sort(key=lambda x: int(x["chapter_number"]))
 
-            # Build EPUB
+            # Build EPUB + TXT (with optional split)
             if chapters_data:
                 self._log("=" * 50)
-                self._log(f"[EPUB] Building epub with {len(chapters_data)} chapters...")
-                self._status_var.set("Building EPUB...")
-
                 safe_name = re.sub(r'[^\w\-]', '_', slug)
-                epub_filename = f"{safe_name}.epub"
-                epub_path = os.path.join(out_dir, epub_filename)
 
-                build_epub(novel_title, chapters_data, epub_path)
-                self._log(f"[DONE] EPUB saved: {epub_path}")
+                # Split into parts if requested
+                if split_every and split_every > 0:
+                    parts = [chapters_data[i:i+split_every]
+                             for i in range(0, len(chapters_data), split_every)]
+                else:
+                    parts = [chapters_data]
 
-                self._status_var.set("Building TXT...")
-                txt_filename = f"{safe_name}.txt"
-                txt_path = os.path.join(out_dir, txt_filename)
-                build_txt(novel_title, chapters_data, txt_path)
-                self._log(f"[DONE] TXT saved:  {txt_path}")
+                total_parts = len(parts)
+                epub_paths = []
+                txt_paths  = []
 
-                self._log(f"[STATS] Success: {success} | Failed: {failed}")
+                for part_idx, part_chaps in enumerate(parts, 1):
+                    if total_parts > 1:
+                        ch_start = part_chaps[0]["chapter_number"]
+                        ch_end   = part_chaps[-1]["chapter_number"]
+                        part_label = f"_phan{part_idx}_ch{ch_start}-{ch_end}"
+                        part_title = f"{novel_title} — Phần {part_idx} (Ch.{ch_start}–{ch_end})"
+                    else:
+                        part_label = ""
+                        part_title = novel_title
 
-                self.after(0, self._show_done, epub_path, txt_path, success, failed)
+                    self._log(f"[BUILD] Phần {part_idx}/{total_parts}: {len(part_chaps)} chapters")
+                    self._status_var.set(f"Building part {part_idx}/{total_parts}...")
+
+                    epub_path = os.path.join(out_dir, f"{safe_name}{part_label}.epub")
+                    build_epub(part_title, part_chaps, epub_path)
+                    self._log(f"[DONE] EPUB: {epub_path}")
+                    epub_paths.append(epub_path)
+
+                    txt_path = os.path.join(out_dir, f"{safe_name}{part_label}.txt")
+                    build_txt(part_title, part_chaps, txt_path)
+                    self._log(f"[DONE] TXT:  {txt_path}")
+                    txt_paths.append(txt_path)
+
+                self._log(f"[STATS] Success: {success} | Failed: {failed} | Parts: {total_parts}")
+                self.after(0, self._show_done, epub_paths, txt_paths, success, failed, total_parts)
             else:
                 self._log("[ERROR] No chapters downloaded.")
 
@@ -884,17 +997,31 @@ class App(tk.Tk):
         if self._status_var.get() not in ("Stopped", "Done!"):
             self._status_var.set("Finished")
 
-    def _show_done(self, epub_path, txt_path, success, failed):
+    def _show_done(self, epub_paths, txt_paths, success, failed, total_parts=1):
         self._status_var.set("Done!")
         self._progress["value"] = 100
-        messagebox.showinfo(
-            "✅ Done!",
-            f"Saved successfully!\n\n"
-            f"📖 EPUB: {epub_path}\n"
-            f"📄 TXT:  {txt_path}\n\n"
-            f"✅ Success: {success} chapters\n"
-            f"❌ Failed:  {failed} chapters"
-        )
+
+        if total_parts == 1:
+            msg = (
+                f"Saved successfully!\n\n"
+                f"📖 EPUB: {epub_paths[0]}\n"
+                f"📄 TXT:  {txt_paths[0]}\n\n"
+                f"✅ Success: {success} chapters\n"
+                f"❌ Failed:  {failed} chapters"
+            )
+        else:
+            file_lines = "\n".join(
+                f"  📖 {os.path.basename(e)}\n  📄 {os.path.basename(t)}"
+                for e, t in zip(epub_paths, txt_paths)
+            )
+            msg = (
+                f"Saved {total_parts} parts successfully!\n\n"
+                f"{file_lines}\n\n"
+                f"📁 Folder: {os.path.dirname(epub_paths[0])}\n"
+                f"✅ Success: {success} chapters\n"
+                f"❌ Failed:  {failed} chapters"
+            )
+        messagebox.showinfo("✅ Done!", msg)
 
 
 # ─────────────────────────────────────────────
